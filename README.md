@@ -56,7 +56,7 @@ termplayer
 |:-:|:--|:--|
 | 🎵 | **Dois modos** | Reproduz arquivos locais (mpv) e acompanha players externos via MPRIS/D-Bus — qualquer aplicativo, sem integração exclusiva. |
 | 🌊 | **Waveform de amplitude** | Barras verticais do áudio real capturado do sistema (PipeWire/PulseAudio), mesmo sem nenhum metadado. Não é um equalizador. |
-| 🖼️ | **Capa em pixel art** | Capa embutida no arquivo, `artUrl` do player ou imagem ao lado da música, desenhada em tons de cinza no terminal. |
+| 🖼️ | **Capa em pixel art** | Capa embutida no arquivo, `artUrl` do player ou imagem ao lado da música, desenhada em tons de cinza no terminal (Pillow quando disponível; `ffmpeg` como reserva). |
 | 🎤 | **Lyrics sincronizadas** | LRC local ou LRCLIB, com a linha atual destacada seguindo a posição real da música. Sem posição confiável, nada é fingido. |
 | 🔎 | **Identificação progressiva** | Capa → música → nome → autor → minutagem → lyrics, nessa ordem, sem buscas repetidas e sem inventar informação. |
 | ⌨️ | **Comandos na barra inferior** | `/local`, `/pause`, `/lyrics`… e seletor de arquivos dentro do terminal. |
@@ -93,8 +93,8 @@ $ termplayer --snapshot --width 80 --height 14
 - **`mpv`** e **`ffmpeg`** — reprodução local e leitura de metadados/capas.
 - **`gdbus`** (glib) — leitura MPRIS; geralmente já vem com o desktop.
 - **`pactl`** ou **`pw-cat`** — captura do áudio do sistema para a waveform.
-- **Pillow** (opcional) — desenha a capa em pixel art; sem ele, a moldura
-  da capa aparece vazia, mas todo o resto funciona.
+- **Pillow** (opcional) — melhora o desenho da capa; sem ele, a capa é
+  reduzida pelo `ffmpeg` (em tons de cinza) e continua aparecendo.
 
 ### Arch Linux
 

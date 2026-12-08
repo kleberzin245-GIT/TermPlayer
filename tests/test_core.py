@@ -43,7 +43,15 @@ class WaveformTests(unittest.TestCase):
     def test_peaks_aggregate_by_max(self) -> None:
         buffer = WaveformBuffer()
         buffer.push_many([0.1, 0.9, 0.2, 0.3])
-        self.assertEqual(buffer.peaks(2), [0.9, 0.3])
+        self.assertEqual(buffer.peaks(2, span=0), [0.9, 0.3])
+
+    def test_peaks_use_recent_window(self) -> None:
+        buffer = WaveformBuffer()
+        buffer.push_many([0.9] * 100 + [0.1] * 4)
+        # span=2 -> só os 2 picos mais recentes (4 níveis recentes) importam.
+        recent = buffer.peaks(2, span=2)
+        self.assertEqual(recent, [0.1, 0.1])
+        self.assertEqual(buffer.peaks(2, span=0), [0.9, 0.9])
 
     def test_peaks_empty_is_zero_line(self) -> None:
         self.assertEqual(WaveformBuffer().peaks(3), [0.0, 0.0, 0.0])

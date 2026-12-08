@@ -34,11 +34,17 @@ class WaveformBuffer:
     def levels(self) -> list[float]:
         return list(self._levels)
 
-    def peaks(self, width: int) -> list[float]:
-        """`width` picos entre 0 e 1; sem áudio, tudo zero (linha reta)."""
+    def peaks(self, width: int, span: int = 4) -> list[float]:
+        """`width` picos entre 0 e 1; sem áudio, tudo zero (linha reta).
+
+        Usa só os níveis mais recentes (`width * span`) para manter a dinâmica:
+        agregar o histórico inteiro achataria a onda.
+        """
         if width <= 0:
             return []
         data = list(self._levels)
+        if span > 0 and len(data) > width * span:
+            data = data[-width * span :]
         if not data:
             return [0.0] * width
         if len(data) <= width:

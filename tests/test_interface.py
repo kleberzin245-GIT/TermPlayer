@@ -84,6 +84,36 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(all(display_width(line) <= 80 for line in lines))
 
 
+class WaveformViewTests(unittest.TestCase):
+    def test_symmetric_half_blocks(self) -> None:
+        from termplayer.interface.waveform_view import render_waveform
+
+        full = render_waveform([1.0], 1, 4, scale=1.0)
+        self.assertEqual(full, ["█", "█", "█", "█"])  # amplitude máxima preenche
+        half = render_waveform([0.5], 1, 4, scale=1.0)
+        self.assertEqual(len(half), 4)
+        self.assertEqual(half[0], "")  # borda de cima vazia (rstrip)
+        self.assertEqual(half[-1], "")  # borda de baixo vazia
+        self.assertEqual(half[1], "█")  # miolo espelhado
+        self.assertEqual(half[2], "█")
+        self.assertEqual(render_waveform([0.0], 1, 4), ["", "", "", ""])
+
+    def test_scale_boosts_quiet_audio(self) -> None:
+        from termplayer.interface.waveform_view import render_waveform
+
+        raw = render_waveform([0.1], 1, 4, scale=1.0)
+        boosted = render_waveform([0.1], 1, 4, scale=0.1)
+        self.assertLess(sum(line.count("█") for line in raw), sum(line.count("█") for line in boosted))
+
+    def test_adaptive_scale_decays(self) -> None:
+        from termplayer.interface.waveform_view import adaptive_scale
+
+        high = adaptive_scale([0.8], 0.0)
+        self.assertAlmostEqual(high, 0.8)
+        self.assertLess(adaptive_scale([], high, decay=0.5), high)
+        self.assertEqual(adaptive_scale([], 0.0), 0.05)
+
+
 class ProgressTests(unittest.TestCase):
     def test_unknown_duration_is_empty_bar(self) -> None:
         self.assertEqual(progress_bar(None, None, 10), "─" * 10)

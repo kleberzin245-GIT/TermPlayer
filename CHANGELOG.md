@@ -17,6 +17,20 @@ e o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 - Fila local por pasta com `/next`, `/prev`, `/queue` e avanço automático
   ao fim da faixa; `/offset` de lyrics; volume persistido na configuração.
 
+## [Não publicado]
+
+### Corrigido
+- Setas e teclas especiais do `curses` derrubavam a TUI (`bytes must be in
+  range(0, 256)`): teclas > 255 são tratadas como especiais.
+- Capa não aparecia quando o Pillow não estava instalado: agora há reserva via
+  `ffmpeg` em tons de cinza.
+
+### Alterado
+- Waveform com janela recente (mantém a dinâmica), normalização adaptativa com
+  decaimento e barras espelhadas em meio-bloco (resolução vertical dobrada).
+- Painel com rodapé deixa de estourar uma linha (borda inferior visível) e a
+  divisão lyrics/waveform passa a ser 50/50, como na referência.
+
 ## [0.1.0] — 2026-12-08
 
 - Primeira versão: TUI com painéis de capa/informações, lyrics e waveform.

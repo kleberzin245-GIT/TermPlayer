@@ -22,6 +22,7 @@ from ..utils.text import display_width
 from .browser import FileBrowser
 from .commands import dispatch, help_lines, parse_command
 from .cover_view import render_cover_lines
+from .waveform_view import adaptive_scale
 from .layout import FrameState, render_frame
 from .lyrics_view import lyric_window_lines
 from .music_info import track_info_lines
@@ -60,6 +61,7 @@ class PlayerController:
         self.volume = config.volume
         self.queue: list[Path] = []
         self.queue_index = -1
+        self._wave_scale = 0.0
         self._saw_position = False
         self._eof_polls = 0
         self._identified_key = ""
@@ -108,11 +110,14 @@ class PlayerController:
             overlay = self.browser.lines(width - 4, max(6, main_h - 4))
         elif self.overlay is not None:
             overlay = self.overlay
+        raw_peaks = self.waveform.peaks(max(1, right_w - 4))
+        self._wave_scale = adaptive_scale(raw_peaks, self._wave_scale)
         return FrameState(
             track=display_track,
             cover_lines=cover_lines,
             lyrics_lines=lyrics_lines,
-            waveform_peaks=self.waveform.peaks(max(1, right_w - 4)),
+            waveform_peaks=raw_peaks,
+            waveform_scale=self._wave_scale,
             status=self.status,
             command=self.command,
             show_lyrics=self.show_lyrics,

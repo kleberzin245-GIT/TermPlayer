@@ -118,7 +118,7 @@ class CommandCapture:
         assert self._process is not None and self._process.stdout is not None
         try:
             while not self._stop.is_set():
-                chunk = self._process.stdout.read(8192)
+                chunk = self._process.stdout.read(4096)
                 if not chunk:
                     break
                 self.on_level(pcm_level(chunk, channels=2))

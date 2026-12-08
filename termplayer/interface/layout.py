@@ -32,6 +32,7 @@ class FrameState:
     volume: int = 100
     source_label: str = ""
     sample_rate: str = ""
+    waveform_scale: float = 1.0
 
 
 def _chars(unicode_: bool) -> tuple[str, str, str, str, str, str]:
@@ -55,7 +56,7 @@ def _panel(
     width = max(8, width)
     height = max(3, height)
     inner_w = width - 4
-    inner_h = height - 2
+    inner_h = height - 2 - (1 if footer else 0)
     if title:
         label = f" {truncate(title.upper(), max(1, width - 6), suffix='')} "
         top_fill = hz * max(0, width - 2 - display_width(label))
@@ -94,16 +95,24 @@ def _header(state: FrameState, width: int, unicode_: bool) -> str:
     return truncate(f"{left} {fill} {badge}", width)
 
 
+def _cover_box(lines: list[str], inner_w: int, box_h: int, unicode_: bool) -> list[str]:
+    """Moldura fina ao redor da capa, como na referência visual."""
+    tl, tr, bl, br, hz, vt = _chars(unicode_)
+    art_w = max(4, inner_w - 2)
+    art_h = max(1, box_h - 2)
+    body = [truncate(line, art_w) for line in lines[:art_h]]
+    while len(body) < art_h:
+        body.append("")
+    box = [f"{tl}{hz * (art_w + 2)}{tr}"]
+    box.extend(f"{vt} {pad(line, art_w)} {vt}" for line in body)
+    box.append(f"{bl}{hz * (art_w + 2)}{br}")
+    return box[:box_h]
+
+
 def _left_content(state: FrameState, inner_w: int, inner_h: int, unicode_: bool) -> list[str]:
     info = track_info_lines(state.track, inner_w, state.notes, unicode_=unicode_)
-    cover_h = max(3, inner_h - len(info) - 1)
-    vt = "│" if unicode_ else "|"
-    art_w = max(4, inner_w - 4)
-    framed: list[str] = []
-    for line in state.cover_lines[:cover_h]:
-        framed.append(f"{vt} {pad(truncate(line, art_w), art_w)} {vt}")
-    while len(framed) < cover_h:
-        framed.append(f"{vt} {pad('', art_w)} {vt}")
+    box_h = max(5, inner_h - len(info) - 1)
+    framed = _cover_box(state.cover_lines, inner_w, box_h, unicode_)
     content = [*framed, "", *info]
     return content[:inner_h]
 
@@ -111,7 +120,7 @@ def _left_content(state: FrameState, inner_w: int, inner_h: int, unicode_: bool)
 def _right_panels(state: FrameState, width: int, height: int, unicode_: bool) -> list[str]:
     inner_w = width - 4
     if state.show_lyrics and state.show_waveform:
-        lyrics_h = max(4, height * 55 // 100)
+        lyrics_h = max(4, height // 2)
         wave_h = height - lyrics_h
     elif state.show_lyrics:
         lyrics_h, wave_h = height, 0
@@ -125,7 +134,11 @@ def _right_panels(state: FrameState, width: int, height: int, unicode_: bool) ->
         lines.extend(_panel(title, state.lyrics_lines, width, lyrics_h, unicode_))
     if wave_h:
         wave_lines = render_waveform(
-            state.waveform_peaks, inner_w, wave_h - 2, unicode_=unicode_
+            state.waveform_peaks,
+            inner_w,
+            max(1, wave_h - 3),
+            unicode_=unicode_,
+            scale=state.waveform_scale,
         )
         title = "▂▄▆ Audio Waveform" if unicode_ else "Audio Waveform"
         lines.extend(
