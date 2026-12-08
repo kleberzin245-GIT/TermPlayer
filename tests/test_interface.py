@@ -78,8 +78,8 @@ class LayoutTests(unittest.TestCase):
     def test_header_badge_and_bottom_hints(self) -> None:
         lines = render_frame(_state(), 100, 24)
         joined = "\n".join(lines)
-        self.assertIn("PLAYING", joined)
-        self.assertIn("❚❚", joined)
+        self.assertIn("Now Playing", joined)
+        self.assertIn("▶", joined)
         self.assertIn("/quit", joined)
         self.assertIn("VOL", joined)
 
@@ -151,7 +151,7 @@ class CoverPixelArtTests(unittest.TestCase):
             self.assertEqual(len(lines), 6)
             self.assertTrue(all(display_width(line) <= 24 for line in lines))
             self.assertTrue(set(joined) <= {"█", "▀", "▄", " "})
-            self.assertIn("█", joined)  # há regiões claras e escuras
+            self.assertTrue({"▀", "▄"} & set(joined))  # há pixels claros e escuros
 
     def test_missing_cover_placeholder(self) -> None:
         from termplayer.interface.cover_view import render_cover_lines

@@ -58,6 +58,46 @@ def render_waveform(
     return lines
 
 
+def render_area_waveform(
+    peaks: list[float],
+    width: int,
+    height: int,
+    *,
+    unicode_: bool = True,
+    scale: float = 1.0,
+    gamma: float = 0.75,
+) -> list[str]:
+    """Área preenchida a partir da base (estilo editor de áudio da referência)."""
+    if width <= 0 or height <= 0:
+        return []
+    columns = list(peaks[:width])
+    if len(columns) < width:
+        columns = columns + [0.0] * (width - len(columns))
+    safe_scale = scale if scale > 0 else 1.0
+    lines: list[str] = []
+    for row in range(height):
+        distance = height - 1 - row  # 0 = linha de base (embaixo)
+        chars: list[str] = []
+        for peak in columns:
+            level = max(0.0, min(1.0, peak / safe_scale)) ** gamma
+            half_cells = int(round(level * height * 2))
+            lower = half_cells >= 2 * distance + 1
+            upper = half_cells >= 2 * distance + 2
+            if unicode_:
+                if lower and upper:
+                    chars.append("█")
+                elif lower:
+                    chars.append("▄")
+                elif upper:
+                    chars.append("▀")
+                else:
+                    chars.append(" ")
+            else:
+                chars.append("#" if lower or upper else " ")
+        lines.append("".join(chars).rstrip())
+    return lines
+
+
 def source_caption(label: str, sample_rate: str = "") -> tuple[str, str]:
     """Rodapé do painel: texto à esquerda e amostragem à direita."""
     left = f"SOURCE: {label}" if not label.upper().startswith("SOURCE") else label

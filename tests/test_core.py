@@ -29,6 +29,48 @@ from termplayer.core.waveform import WaveformBuffer
 from termplayer.config import AppConfig
 
 
+class HistoryStoreTests(unittest.TestCase):
+    def test_add_dedupes_increments_and_ranks(self) -> None:
+        from termplayer.core.history import HistoryStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            store = HistoryStore(path)
+            store.add("Song A", "Artist X")
+            store.add("Song B", "Artist Y")
+            store.add("Song A", "Artist X")
+            self.assertEqual(store.entries[0]["titulo"], "Song A")
+            self.assertEqual(store.entries[0]["vezes"], 2)
+            self.assertEqual(len(store.entries), 2)
+            self.assertEqual(store.top_tracks(1)[0]["titulo"], "Song A")
+            self.assertEqual(store.top_artists(1)[0], ("Artist X", 2))
+            reloaded = HistoryStore(path)
+            self.assertEqual(len(reloaded.entries), 2)
+            self.assertEqual(reloaded.entries[0]["vezes"], 2)
+
+    def test_limit_and_corrupt_file(self) -> None:
+        from termplayer.core.history import MAX_ENTRIES, HistoryStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            path.write_text("{nada de json", encoding="utf-8")
+            store = HistoryStore(path)
+            self.assertEqual(store.entries, [])
+            for index in range(MAX_ENTRIES + 5):
+                store.add(f"Song {index}", "Artist")
+            self.assertEqual(len(store.entries), MAX_ENTRIES)
+            self.assertEqual(store.entries[0]["titulo"], f"Song {MAX_ENTRIES + 4}")
+
+    def test_sanitizes_control_chars(self) -> None:
+        from termplayer.core.history import HistoryStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = HistoryStore(Path(directory) / "history.json")
+            store.add("\x1b[31mSong\x07", "Art\x00ist")
+            self.assertEqual(store.entries[0]["titulo"], "Song")
+            self.assertEqual(store.entries[0]["artista"], "Artist")
+
+
 class ConfigVolumeTests(unittest.TestCase):
     def test_volume_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

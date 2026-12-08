@@ -13,6 +13,7 @@ from typing import Optional
 from ..config import AppConfig
 from ..constants import AUDIO_EXTENSIONS, LOCAL_POLL_SECONDS, MPRIS_POLL_SECONDS
 from ..core.audio_capture import CommandCapture, NullCapture, build_capture_command
+from ..core.history import HistoryStore
 from ..core.identification import CoverResolver, Identifier
 from ..core.lyrics import LyricsClient, LyricsSync
 from ..core.metadata import probe_file
@@ -20,14 +21,13 @@ from ..core.models import TrackInfo, extrapolated_position
 from ..core.mpris import MprisClient
 from ..core.playback import MpvBackend, MpvUnavailableError
 from ..core.waveform import WaveformBuffer
-from ..utils.text import display_width
+from ..utils.text import display_width, truncate
 from .browser import FileBrowser
 from .commands import dispatch, help_lines, parse_command
 from .cover_view import render_cover_lines
 from .waveform_view import adaptive_scale
-from .layout import FrameState, render_frame
+from .layout import FrameState, geometry, render_frame
 from .lyrics_view import lyric_window_lines
-from .music_info import track_info_lines
 
 _POLL_EPS = 0.001
 
@@ -57,6 +57,8 @@ class PlayerController:
             LyricsClient(config.cache_dir),
         )
         self.waveform = WaveformBuffer()
+        self.history = HistoryStore(config.data_dir / "history.json")
+        self._recorded_key = ""
         self.capture = None  # CommandCapture | NullCapture | None
         self.track = TrackInfo()
         self.lyrics_sync = LyricsSync(None)
@@ -88,11 +90,6 @@ class PlayerController:
 
     # -- estado para desenho -------------------------------------------------
 
-    def _left_width(self, width: int) -> int:
-        if width >= 64:
-            return min(38, max(26, width // 3))
-        return width
-
     def frame_state(self, width: int, height: int) -> FrameState:
         track = self.track
         display_track = copy.copy(track)
@@ -103,30 +100,22 @@ class PlayerController:
             track.status,
             track.duration,
         )
-        left_w = self._left_width(width)
-        inner_w = max(8, left_w - 4)
-        main_h = max(4, height - 5)
-        info_count = len(track_info_lines(track, inner_w, self._notes()))
-        cover_h = max(3, (main_h - 2) - 1 - info_count - 1)
-        cover_lines = self._cover_lines_cached(max(8, inner_w - 4), cover_h)
-        right_w = max(8, width - left_w - 1) if width >= 64 else max(8, width - 4)
-        if self.show_lyrics and self.show_waveform:
-            lyrics_max = max(3, main_h * 55 // 100 - 2)
-        else:
-            lyrics_max = max(3, main_h - 2)
+        geo = geometry(width, height)
+        cover_lines = self._cover_lines_cached(geo.art_w, geo.art_h)
+        lyrics_max = max(3, min(5, geo.main_h // 6))
         lyrics_lines = lyric_window_lines(
             self.lyrics_sync,
             display_track.position,
-            right_w,
+            max(8, geo.center_w - 2),
             lyrics_max,
             message=self._lyrics_message(),
         )
         overlay = None
         if self.browser is not None:
-            overlay = self.browser.lines(width - 4, max(6, main_h - 4))
+            overlay = self.browser.lines(geo.content_w - 4, max(6, geo.main_h - 4))
         elif self.overlay is not None:
             overlay = self.overlay
-        raw_peaks = self.waveform.peaks(max(1, right_w - 4))
+        raw_peaks = self.waveform.peaks(max(1, geo.center_w))
         self._wave_scale = adaptive_scale(raw_peaks, self._wave_scale)
         return FrameState(
             track=display_track,
@@ -143,7 +132,61 @@ class PlayerController:
             volume=self.volume,
             source_label=self._source_label(),
             sample_rate=self._sample_rate(),
+            sidebar_lines=self._sidebar_lines(max(8, geo.sidebar_w - 4)) if geo.sidebar_w else [],
         )
+
+    def _record_history(self) -> None:
+        """Registra a faixa no histórico local uma única vez por identidade."""
+        track = self.track
+        if not track.has_identity or track.identity_key == self._recorded_key:
+            return
+        self._recorded_key = track.identity_key
+        self.history.add(track.title, track.artist, track.album)
+
+    def _sidebar_lines(self, width: int) -> list[str]:
+        """‹ Home ›, recentes, mais tocadas e artistas do histórico local."""
+        history = self.history
+        total = len(history.entries)
+        lines = [f"‹ Home ›  {total} itens", ""]
+        if total == 0:
+            lines.append("nada ainda :)")
+            lines.append("toque algo com /local")
+            lines.append("ou abra um player externo")
+        else:
+            lines.append("Recentemente tocadas")
+            for entry in history.recent(6):
+                label = entry["titulo"] or entry["artista"]
+                if entry["artista"] and entry["titulo"]:
+                    label += f" · {entry['artista']}"
+                lines.append(f" ▸ {truncate(label, max(4, width - 3))}")
+            top = history.top_tracks(5)
+            if top:
+                lines.append("Mais tocadas")
+                for entry in top:
+                    label = entry["titulo"] or entry["artista"]
+                    lines.append(f" {truncate(label, max(4, width - 6))} ({entry['vezes']})")
+            artists = history.top_artists(4)
+            if artists:
+                lines.append("Artistas favoritos")
+                for name, count in artists:
+                    lines.append(f" {truncate(name, max(4, width - 6))} ({count})")
+        lines.append("")
+        lines.append(truncate(f"fonte: {self._source_label().removeprefix('SOURCE: ')}", width))
+        if self._sample_rate():
+            lines.append(truncate(f"áudio: {self._sample_rate()}", width))
+        for note in self._notes():
+            lines.append(truncate(note, width))
+        return lines
+
+    def _lyrics_message(self) -> str:
+        if self.report is None:
+            return "nenhuma faixa identificada ainda :/"
+        status = self.report.lyrics_status
+        if status == "sincronizada":
+            return "sincronizando… :)"
+        if status == "sem sincronia":
+            return "letra sem sincronia :/"
+        return "lyrics não encontradas :/"
 
     def _source_label(self) -> str:
         if self.capture is None:
@@ -165,23 +208,17 @@ class PlayerController:
         return ""
 
     def _notes(self) -> list[str]:
+        """Limitações da identificação atual, sem inventar nada."""
         if self.report is None:
             return []
         notes = []
         for stage, value in self.report.stages.items():
-            if stage in {"capa", "autor", "minutagem", "lyrics"} and value not in {"ok", "sincronizada"} and not value.startswith("encontrada") and not value.startswith("sincronizada"):
+            if stage in {"capa", "autor", "minutagem", "lyrics"} and value not in {
+                "ok",
+                "sincronizada",
+            } and not value.startswith("encontrada") and not value.startswith("sincronizada"):
                 notes.append(f"{stage}: {value}")
         return notes[:3]
-
-    def _lyrics_message(self) -> str:
-        if self.report is None:
-            return "nenhuma faixa identificada ainda :/"
-        status = self.report.lyrics_status
-        if status == "sincronizada":
-            return "sincronizando… :)"
-        if status == "sem sincronia":
-            return "letra sem sincronia :/"
-        return "lyrics não encontradas :/"
 
     def _cover_lines_cached(self, width: int, height: int) -> list[str]:
         cover = self.track.cover_path
@@ -327,6 +364,7 @@ class PlayerController:
         self._position_at = 0.0
         self.track = probe_file(path)
         self.track.status = "tocando"
+        self._record_history()
         self._identified_key = ""
         self._cover_cache = ()
         self.ensure_capture()
@@ -516,6 +554,7 @@ class PlayerController:
             cover_path = external.cover_path
             self.track = external
             self._position_at = now
+            self._record_history()
             if cover_path:
                 self.track.cover_path = cover_path
             if self.track.has_identity:
@@ -554,6 +593,12 @@ class PlayerController:
                 self.overlay = None
             return
         if not self.command:
+            if key in (108, "l"):
+                self.toggle_lyrics()
+                return
+            if key in (117, "u"):
+                self.show_queue()
+                return
             if key in (32, " "):
                 if self.local_paused:
                     self.resume()
