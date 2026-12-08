@@ -57,6 +57,19 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("█", joined)
         self.assertIn("/local", joined)
 
+    def test_huge_terminal_is_centered_not_stretched(self) -> None:
+        lines = render_frame(_state(), 200, 20)
+        self.assertEqual(len(lines), 20)
+        self.assertTrue(all(display_width(line) <= 200 for line in lines))
+        # conteúdo com no máximo 120 colunas, centralizado (margem de 40)
+        content = [line for line in lines if line.strip()]
+        self.assertTrue(content)
+        for line in content:
+            stripped = line.rstrip()
+            self.assertLessEqual(display_width(stripped) - 40, 120)
+        header = next(line for line in lines if "TermPlayer" in line)
+        self.assertGreaterEqual(header.index("TermPlayer"), 40)
+
     def test_narrow_frame_never_overflows(self) -> None:
         lines = render_frame(_state(), 40, 16)
         self.assertEqual(len(lines), 16)
@@ -112,6 +125,40 @@ class WaveformViewTests(unittest.TestCase):
         self.assertAlmostEqual(high, 0.8)
         self.assertLess(adaptive_scale([], high, decay=0.5), high)
         self.assertEqual(adaptive_scale([], 0.0), 0.05)
+
+
+class CoverPixelArtTests(unittest.TestCase):
+    def test_half_block_pixel_art_from_image(self) -> None:
+        import shutil
+        import subprocess
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg não instalado")
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "capa.png"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "gradients=s=48x48",
+                    "-frames:v", "1", str(image),
+                ],
+                check=True,
+            )
+            from termplayer.interface.cover_view import render_cover_lines
+
+            lines = render_cover_lines(image, 24, 6)
+            joined = "".join(lines)
+            self.assertEqual(len(lines), 6)
+            self.assertTrue(all(display_width(line) <= 24 for line in lines))
+            self.assertTrue(set(joined) <= {"█", "▀", "▄", " "})
+            self.assertIn("█", joined)  # há regiões claras e escuras
+
+    def test_missing_cover_placeholder(self) -> None:
+        from termplayer.interface.cover_view import render_cover_lines
+
+        lines = render_cover_lines(None, 20, 4)
+        self.assertEqual(len(lines), 4)
+        self.assertIn("sem capa", "\n".join(lines))
 
 
 class ProgressTests(unittest.TestCase):

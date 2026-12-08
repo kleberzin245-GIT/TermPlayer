@@ -21,6 +21,10 @@ AUDIO_EXTENSIONS = frozenset(
     {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".wma", ".aiff", ".aif", ".webm", ".mkv"}
 )
 
+# Largura máxima da interface: em terminais largos o conteúdo é centralizado
+# em vez de esticar até as bordas.
+FRAME_MAX_WIDTH = 120
+
 # Tempo (s) entre atualizações de tela/posições.
 UI_TICK_SECONDS = 0.1
 MPRIS_POLL_SECONDS = 0.5

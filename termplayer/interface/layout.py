@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..constants import APP_NAME
+from ..constants import APP_NAME, FRAME_MAX_WIDTH
 from ..core.models import TrackInfo
 from ..utils.text import display_width, pad, truncate
 from .music_info import track_info_lines
@@ -131,7 +131,10 @@ def _right_panels(state: FrameState, width: int, height: int, unicode_: bool) ->
     lines: list[str] = []
     if lyrics_h:
         title = "▤ Lyrics" if unicode_ else "Lyrics"
-        lines.extend(_panel(title, state.lyrics_lines, width, lyrics_h, unicode_))
+        inner_h = lyrics_h - 2
+        top = max(0, (inner_h - len(state.lyrics_lines)) // 2)
+        centered = [""] * top + state.lyrics_lines
+        lines.extend(_panel(title, centered, width, lyrics_h, unicode_))
     if wave_h:
         wave_lines = render_waveform(
             state.waveform_peaks,
@@ -177,14 +180,21 @@ def _bottom_bar(state: FrameState, width: int, unicode_: bool) -> list[str]:
 
 
 def render_frame(state: FrameState, width: int, height: int, *, unicode_: bool = True) -> list[str]:
-    """Monta a tela completa; sempre `height` linhas com largura <= width."""
+    """Monta a tela completa; sempre `height` linhas com largura <= width.
+
+    Em terminais largos o conteúdo para de esticar: fica com no máximo
+    `FRAME_MAX_WIDTH` colunas, centralizado no meio da tela.
+    """
     width = max(20, width)
     height = max(8, height)
+    content_w = min(width, FRAME_MAX_WIDTH)
+    margin = (width - content_w) // 2
+    right_margin = width - content_w - margin
     main_h = max(4, height - 5)
-    wide = width >= 64
+    wide = content_w >= 64
     if wide:
-        left_w = min(38, max(26, width // 3))
-        right_w = width - left_w - 1
+        left_w = min(38, max(26, content_w // 3))
+        right_w = content_w - left_w - 1
         left = _panel(
             "Tocando agora",
             _left_content(state, left_w - 4, main_h - 2, unicode_),
@@ -202,20 +212,27 @@ def render_frame(state: FrameState, width: int, height: int, *, unicode_: bool =
             left_h = max(3, main_h - right_h)
         main_lines = _panel(
             "Tocando agora",
-            _left_content(state, width - 4, left_h - 2, unicode_),
-            width,
+            _left_content(state, content_w - 4, left_h - 2, unicode_),
+            content_w,
             left_h,
             unicode_,
-        ) + _right_panels(state, width, right_h, unicode_)
+        ) + _right_panels(state, content_w, right_h, unicode_)
     main_lines = main_lines[:main_h]
     while len(main_lines) < main_h:
         main_lines.append("")
 
     if state.overlay_lines:
-        main_lines = _overlay(main_lines, state.overlay_lines, width, main_h, unicode_)
+        main_lines = _overlay(main_lines, state.overlay_lines, content_w, main_h, unicode_)
 
-    lines = [_header(state, width, unicode_), *main_lines, *_bottom_bar(state, width, unicode_)]
-    return _fit(lines[:height], width)
+    lines = [
+        _header(state, content_w, unicode_),
+        *main_lines,
+        *_bottom_bar(state, content_w, unicode_),
+    ]
+    fitted = _fit(lines[:height], content_w)
+    left_margin = " " * margin
+    right_pad = " " * right_margin
+    return [left_margin + line + right_pad for line in fitted]
 
 
 def _overlay(

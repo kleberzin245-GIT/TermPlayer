@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -28,6 +30,19 @@ from .lyrics_view import lyric_window_lines
 from .music_info import track_info_lines
 
 _POLL_EPS = 0.001
+
+
+def _unicode_supported(stream: object = None) -> bool:
+    """Meio-bloco e caixas só quando o terminal/encoding aceitam."""
+    if os.environ.get("TERM", "").strip().casefold() == "dumb":
+        return False
+    target = stream if stream is not None else sys.stdout
+    encoding = getattr(target, "encoding", None) or "utf-8"
+    try:
+        "▀▄█┌─│▸❯".encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        return False
+    return True
 
 
 class PlayerController:
@@ -62,6 +77,7 @@ class PlayerController:
         self.queue: list[Path] = []
         self.queue_index = -1
         self._wave_scale = 0.0
+        self.unicode = _unicode_supported()
         self._saw_position = False
         self._eof_polls = 0
         self._identified_key = ""
@@ -173,7 +189,9 @@ class PlayerController:
         if key == self._cover_cache:
             return self._cover_lines
         path = Path(cover) if cover else None
-        self._cover_lines = render_cover_lines(path, width, height)
+        self._cover_lines = render_cover_lines(
+            path, width, height, unicode_=self.unicode
+        )
         self._cover_cache = key
         return self._cover_lines
 
