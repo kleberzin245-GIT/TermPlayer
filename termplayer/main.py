@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import curses
 import os
 import sys
 from pathlib import Path
@@ -88,6 +87,8 @@ def main(argv: Optional[Sequence[str]] = None, *, _stdout: Optional[TextIO] = No
                     file=out,
                 )
             return 0
+        import curses
+
         curses.wrapper(controller.run)
         return 0
     except KeyboardInterrupt:
