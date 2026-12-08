@@ -611,6 +611,10 @@ class PlayerController:
                 key = stdscr.getch()
                 if key == -1:
                     continue
+                if key > 255:  # tecla especial do curses (setas, PgUp…)
+                    pending = b""
+                    self.handle_key(key)
+                    continue
                 if key >= 128:  # byte UTF-8: junta até formar o caractere
                     pending += bytes([key])
                     try:
