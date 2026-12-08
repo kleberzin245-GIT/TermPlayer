@@ -1,0 +1,467 @@
+"""Loop curses e orquestração (mpv local, MPRIS externo, captura, lyrics)."""
+
+from __future__ import annotations
+
+import copy
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from ..config import AppConfig
+from ..constants import AUDIO_EXTENSIONS, LOCAL_POLL_SECONDS, MPRIS_POLL_SECONDS
+from ..core.audio_capture import CommandCapture, NullCapture, build_capture_command
+from ..core.identification import CoverResolver, Identifier
+from ..core.lyrics import LyricsClient, LyricsSync
+from ..core.metadata import probe_file
+from ..core.models import TrackInfo
+from ..core.mpris import MprisClient
+from ..core.playback import MpvBackend, MpvUnavailableError
+from ..core.waveform import WaveformBuffer
+from ..utils.text import display_width
+from .browser import FileBrowser
+from .commands import dispatch, help_lines, parse_command
+from .cover_view import render_cover_lines
+from .layout import FrameState, render_frame
+from .lyrics_view import lyric_window_lines
+from .music_info import track_info_lines
+
+_POLL_EPS = 0.001
+
+
+class PlayerController:
+    """Estado e ações do TermPlayer; o desenho fica em `layout.py`."""
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+        self.backend = MpvBackend()
+        self.mpris = MprisClient()
+        self.identifier = Identifier(
+            CoverResolver(config.cache_dir),
+            LyricsClient(config.cache_dir),
+        )
+        self.waveform = WaveformBuffer()
+        self.capture = None  # CommandCapture | NullCapture | None
+        self.track = TrackInfo()
+        self.lyrics_sync = LyricsSync(None)
+        self.report = None
+        self.status = "pronto :)  (digite /help)"
+        self.command = ""
+        self.browser: Optional[FileBrowser] = None
+        self.overlay: Optional[list[str]] = None
+        self.show_lyrics = config.show_lyrics
+        self.show_waveform = config.show_waveform
+        self.should_quit = False
+        self.local_paused = False
+        self._last_mpris_poll = 0.0
+        self._last_local_poll = 0.0
+        self._identified_key = ""
+        self._id_thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self._cover_cache: tuple[object, ...] = ()
+        self._cover_lines: list[str] = []
+
+    # -- estado para desenho -------------------------------------------------
+
+    def _left_width(self, width: int) -> int:
+        if width >= 64:
+            return min(38, max(26, width // 3))
+        return width
+
+    def frame_state(self, width: int, height: int) -> FrameState:
+        track = self.track
+        left_w = self._left_width(width)
+        inner_w = max(8, left_w - 4)
+        main_h = max(4, height - 2)
+        info_count = len(track_info_lines(track, inner_w, self._notes()))
+        cover_h = max(3, (main_h - 2) - 1 - info_count - 1)
+        cover_lines = self._cover_lines_cached(inner_w, cover_h)
+        right_w = max(8, width - left_w - 1) if width >= 64 else max(8, width - 4)
+        if self.show_lyrics and self.show_waveform:
+            lyrics_max = max(3, main_h * 55 // 100 - 2)
+        else:
+            lyrics_max = max(3, main_h - 2)
+        lyrics_lines = lyric_window_lines(
+            self.lyrics_sync,
+            track.position,
+            right_w,
+            lyrics_max,
+            message=self._lyrics_message(),
+        )
+        overlay = None
+        if self.browser is not None:
+            overlay = self.browser.lines(width - 4, max(6, main_h - 4))
+        elif self.overlay is not None:
+            overlay = self.overlay
+        return FrameState(
+            track=track,
+            cover_lines=cover_lines,
+            lyrics_lines=lyrics_lines,
+            waveform_peaks=self.waveform.peaks(max(1, right_w - 4)),
+            status=self.status,
+            command=self.command,
+            show_lyrics=self.show_lyrics,
+            show_waveform=self.show_waveform,
+            overlay_lines=overlay,
+            notes=self._notes(),
+        )
+
+    def _notes(self) -> list[str]:
+        if self.report is None:
+            return []
+        notes = []
+        for stage, value in self.report.stages.items():
+            if stage in {"capa", "autor", "minutagem", "lyrics"} and value not in {"ok", "sincronizada"} and not value.startswith("encontrada") and not value.startswith("sincronizada"):
+                notes.append(f"{stage}: {value}")
+        return notes[:3]
+
+    def _lyrics_message(self) -> str:
+        if self.report is None:
+            return "nenhuma faixa identificada ainda :/"
+        status = self.report.lyrics_status
+        if status == "sincronizada":
+            return "sincronizando… :)"
+        if status == "sem sincronia":
+            return "letra sem sincronia :/"
+        return "lyrics não encontradas :/"
+
+    def _cover_lines_cached(self, width: int, height: int) -> list[str]:
+        cover = self.track.cover_path
+        key = (cover, width, height)
+        if key == self._cover_cache:
+            return self._cover_lines
+        path = Path(cover) if cover else None
+        self._cover_lines = render_cover_lines(path, width, height)
+        self._cover_cache = key
+        return self._cover_lines
+
+    def set_status(self, text: str) -> None:
+        self.status = text
+
+    # -- captura --------------------------------------------------------------
+
+    def ensure_capture(self) -> None:
+        if self.capture is not None and getattr(self.capture, "running", False):
+            return
+        built = build_capture_command()
+        if built is None:
+            self.capture = NullCapture()
+            self.set_status("captura indisponível: instale ffmpeg/parec :/")
+            return
+        command, label = built
+        capture = CommandCapture(command, label, self.waveform.push)
+        self.capture = capture
+        if not capture.start():
+            self.set_status(f"captura indisponível: {capture.error or label} :/")
+
+    def stop_capture(self) -> None:
+        if self.capture is not None:
+            self.capture.stop()
+            self.capture = None
+
+    # -- identificação ----------------------------------------------------------
+
+    def identify_async(self, track: TrackInfo, *, force: bool = False) -> None:
+        key = track.identity_key
+        if not force and key == self._identified_key:
+            return
+        if self._id_thread is not None and self._id_thread.is_alive():
+            return
+        self._identified_key = key
+        snapshot = copy.copy(track)
+
+        def worker() -> None:
+            report, lyrics = self.identifier.identify(snapshot)
+            with self._lock:
+                self.report = report
+                self.lyrics_sync = LyricsSync(lyrics)
+                self._cover_cache = ()
+                current = self.track
+                if current.identity_key == report.track.identity_key:
+                    for field_name in ("title", "artist", "album", "cover_path", "art_url"):
+                        value = getattr(report.track, field_name)
+                        if value:
+                            setattr(current, field_name, value)
+                    if current.duration is None:
+                        current.duration = report.track.duration
+                if lyrics is not None:
+                    self.set_status(
+                        "lyrics sincronizadas :)"
+                        if lyrics.synced
+                        else "letra sem sincronia :/"
+                    )
+                elif report.stages.get("lyrics") == "não encontrada":
+                    self.set_status("letra não encontrada :/")
+
+        self._id_thread = threading.Thread(target=worker, daemon=True)
+        self._id_thread.start()
+
+    # -- ações dos comandos -----------------------------------------------------
+
+    def open_browser(self) -> None:
+        start = Path.home()
+        for candidate in self.config.music_dirs:
+            path = Path(candidate).expanduser()
+            if path.is_dir():
+                start = path
+                break
+        self.browser = FileBrowser(start)
+        self.set_status("selecione um arquivo de áudio :)")
+
+    def play_local(self, path: Path) -> None:
+        path = path.expanduser()
+        if not path.is_file():
+            self.set_status(f"arquivo não encontrado: {path} :/")
+            return
+        if path.suffix.casefold() not in AUDIO_EXTENSIONS:
+            self.set_status("esse arquivo não parece áudio :/")
+            return
+        try:
+            self.backend.load(str(path))
+        except MpvUnavailableError as exc:
+            self.set_status(str(exc))
+            return
+        except Exception as exc:  # mpv quebrou no meio: avisa sem traceback
+            self.set_status(f"não consegui reproduzir: {exc} :/")
+            return
+        self.local_paused = False
+        self.track = probe_file(path)
+        self.track.status = "tocando"
+        self._identified_key = ""
+        self._cover_cache = ()
+        self.ensure_capture()
+        self.identify_async(self.track)
+        self.set_status(f"tocando {path.name} :)")
+
+    def pause(self) -> None:
+        if self.track.source == "local" and self.backend.running:
+            self.backend.pause()
+            self.local_paused = True
+            self.track.status = "pausado"
+            self.set_status("pausado :/")
+        else:
+            self.set_status("só arquivos locais podem ser pausados daqui :/")
+
+    def resume(self) -> None:
+        if self.track.source == "local" and self.backend.running:
+            self.backend.resume()
+            self.local_paused = False
+            self.track.status = "tocando"
+            self.set_status("tocando :)")
+        else:
+            self.set_status("nada local para continuar :/")
+
+    def stop(self) -> None:
+        if self.track.source == "local" and self.backend.running:
+            self.backend.stop()
+            self.local_paused = False
+            self.track.status = "parado"
+            self.set_status("reprodução local parada :/")
+        else:
+            self.set_status("nada local para parar :/")
+
+    def toggle_lyrics(self) -> None:
+        self.show_lyrics = not self.show_lyrics
+        self.config.show_lyrics = self.show_lyrics
+        self.config.save()
+        self.set_status("lyrics " + ("visíveis :)" if self.show_lyrics else "escondidas :/"))
+
+    def toggle_waveform(self) -> None:
+        self.show_waveform = not self.show_waveform
+        self.config.show_waveform = self.show_waveform
+        self.config.save()
+        self.set_status("waveform " + ("visível :)" if self.show_waveform else "escondida :/"))
+
+    def show_source(self) -> None:
+        track = self.track
+        stages = ""
+        if self.report is not None:
+            stages = " · ".join(f"{k}: {v}" for k, v in self.report.stages.items())
+        capture_label = getattr(self.capture, "label", "não iniciada")
+        self.set_status(
+            f"fonte: {track.source_name or track.source} · captura: {capture_label} · {stages}"
+        )
+
+    def refresh(self) -> None:
+        if self.track.has_identity:
+            self._identified_key = ""
+            self.identify_async(self.track, force=True)
+            self.set_status("reidentificando… :3")
+        else:
+            self.set_status("nada para reidentificar ainda :/")
+
+    def show_config(self) -> None:
+        capture_label = getattr(self.capture, "label", "não iniciada") if self.capture else "não iniciada"
+        self.overlay = [
+            f"dados: {self.config.data_dir}",
+            f"config: {self.config.config_path}",
+            "pastas de música:",
+            *[f"  {item}" for item in self.config.music_dirs],
+            f"lyrics: {'on' if self.show_lyrics else 'off'}",
+            f"waveform: {'on' if self.show_waveform else 'off'}",
+            f"captura: {capture_label}",
+            "",
+            "(Enter ou Esc fecha) :)",
+        ]
+
+    def show_help(self) -> None:
+        self.overlay = help_lines(72)
+
+    def quit(self) -> None:
+        self.should_quit = True
+
+    def message(self, text: str) -> None:
+        self.set_status(text)
+
+    # -- sondagens ---------------------------------------------------------------
+
+    def poll(self) -> None:
+        now = time.monotonic()
+        if self.track.source == "local" and self.backend.running:
+            if now - self._last_local_poll >= LOCAL_POLL_SECONDS - _POLL_EPS:
+                self._last_local_poll = now
+                position, duration = self.backend.position()
+                if position is not None:
+                    self.track.position = position
+                if duration is not None:
+                    self.track.duration = duration
+                self.track.status = "pausado" if self.local_paused else "tocando"
+            return
+        if now - self._last_mpris_poll < MPRIS_POLL_SECONDS - _POLL_EPS:
+            return
+        self._last_mpris_poll = now
+        try:
+            external = self.mpris.current_track()
+        except Exception:
+            external = None
+        if external is None:
+            if self.track.source == "externa":
+                self.track.status = "parado"
+            return
+        same = external.identity_key == self.track.identity_key and external.source_name == self.track.source_name
+        if not same:
+            cover_path = external.cover_path
+            self.track = external
+            if cover_path:
+                self.track.cover_path = cover_path
+            if self.track.has_identity:
+                self.identify_async(self.track)
+            else:
+                self.set_status("faixa sem identificação na fonte :/")
+        else:
+            self.track.position = external.position
+            self.track.status = external.status
+            if external.duration is not None:
+                self.track.duration = external.duration
+            if not self.track.art_url:
+                self.track.art_url = external.art_url
+
+    # -- entrada -------------------------------------------------------------------
+
+    def handle_command_line(self) -> None:
+        text = self.command
+        self.command = ""
+        parsed = parse_command(text)
+        if parsed is None:
+            if text.strip():
+                self.set_status("use /help para ver os comandos :/")
+            return
+        dispatch(parsed, self)
+
+    def handle_key(self, key: object) -> None:
+        """Tecla do curses: overlay/browser têm prioridade sobre a linha de comando."""
+        if self.browser is not None:
+            self._handle_browser_key(key)
+            return
+        if self.overlay is not None:
+            if key in (27, 10, 13, 32, 113, "q", " "):
+                self.overlay = None
+            return
+        if isinstance(key, int):
+            if key in (10, 13):
+                self.handle_command_line()
+            elif key in (127, 263, 8):
+                self.command = self.command[:-1]
+            elif key == 27:
+                self.command = ""
+            elif 32 <= key < 127:
+                self.command += chr(key)
+            return
+        if isinstance(key, str) and key:
+            self.command += key
+
+    def _handle_browser_key(self, key: object) -> None:
+        assert self.browser is not None
+        if key == 259:  # curses.KEY_UP (sem importar curses aqui)
+            self.browser.move(-1)
+        elif key == 258:  # curses.KEY_DOWN
+            self.browser.move(1)
+        elif key in (10, 13, 343):  # Enter / KEY_ENTER
+            chosen = self.browser.activate()
+            if chosen is not None:
+                self.browser = None
+                self.play_local(chosen)
+        elif key == 27:
+            self.browser = None
+            self.set_status("seletor fechado :/")
+
+    # -- laço principal --------------------------------------------------------------
+
+    def run(self, stdscr) -> None:
+        import curses
+
+        curses.noecho()
+        curses.cbreak()
+        stdscr.keypad(True)
+        stdscr.timeout(100)
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            pass
+        curses.init_pair(1, curses.COLOR_WHITE, -1)
+        curses.init_pair(2, curses.COLOR_CYAN, -1)
+        self.ensure_capture()
+        pending = b""
+        try:
+            while not self.should_quit:
+                height, width = stdscr.getmaxyx()
+                self.poll()
+                lines = render_frame(
+                    self.frame_state(max(20, width), max(6, height)), width, height
+                )
+                stdscr.erase()
+                for row, line in enumerate(lines):
+                    if row >= height:
+                        break
+                    attr = curses.color_pair(1)
+                    if "▸" in line:
+                        attr |= curses.A_BOLD
+                    try:
+                        stdscr.addstr(row, 0, line[:width], attr)
+                    except curses.error:
+                        pass
+                stdscr.refresh()
+                key = stdscr.getch()
+                if key == -1:
+                    continue
+                if key >= 128:  # byte UTF-8: junta até formar o caractere
+                    pending += bytes([key])
+                    try:
+                        decoded = pending.decode("utf-8")
+                    except UnicodeDecodeError:
+                        if len(pending) > 4:
+                            pending = b""
+                        continue
+                    pending = b""
+                    self.handle_key(decoded)
+                    continue
+                if pending:
+                    pending = b""
+                self.handle_key(key)
+        finally:
+            self.stop_capture()
+            try:
+                self.backend.stop()
+            except Exception:
+                pass
