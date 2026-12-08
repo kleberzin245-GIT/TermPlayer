@@ -62,6 +62,14 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(len(lines), 16)
         self.assertTrue(all(display_width(line) <= 40 for line in lines))
 
+    def test_header_badge_and_bottom_hints(self) -> None:
+        lines = render_frame(_state(), 100, 24)
+        joined = "\n".join(lines)
+        self.assertIn("PLAYING", joined)
+        self.assertIn("❚❚", joined)
+        self.assertIn("/quit", joined)
+        self.assertIn("VOL", joined)
+
     def test_ascii_mode(self) -> None:
         lines = render_frame(_state(), 80, 20, unicode_=False)
         joined = "\n".join(lines)
@@ -78,11 +86,11 @@ class LayoutTests(unittest.TestCase):
 
 class ProgressTests(unittest.TestCase):
     def test_unknown_duration_is_empty_bar(self) -> None:
-        self.assertEqual(progress_bar(None, None, 12), "[----------]")
+        self.assertEqual(progress_bar(None, None, 10), "─" * 10)
 
     def test_halfway(self) -> None:
         bar = progress_bar(50.0, 100.0, 12)
-        self.assertTrue(bar.startswith("[#####"))
+        self.assertTrue(bar.startswith("██████"))
 
 
 class BrowserTests(unittest.TestCase):
@@ -122,6 +130,8 @@ class FakeActions:
     def pause(self) -> None: self.calls.append(("pause",))
     def resume(self) -> None: self.calls.append(("resume",))
     def stop(self) -> None: self.calls.append(("stop",))
+    def seek(self, seconds: float) -> None: self.calls.append(("seek", seconds))
+    def set_volume(self, percent: int) -> None: self.calls.append(("volume", percent))
     def toggle_lyrics(self) -> None: self.calls.append(("lyrics",))
     def toggle_waveform(self) -> None: self.calls.append(("waveform",))
     def show_source(self) -> None: self.calls.append(("source",))
@@ -156,11 +166,53 @@ class CommandsTests(unittest.TestCase):
         self.assertTrue(dispatch(ParsedCommand("quit", []), actions))
         self.assertEqual(actions.calls, [("quit",)])
 
+    def test_dispatch_seek_and_volume(self) -> None:
+        actions = FakeActions()
+        dispatch(ParsedCommand("seek", ["-10"]), actions)
+        dispatch(ParsedCommand("seek", ["1:30"]), actions)
+        dispatch(ParsedCommand("volume", ["80"]), actions)
+        dispatch(ParsedCommand("volume", ["999"]), actions)
+        self.assertEqual(actions.calls[0], ("seek", -10.0))
+        self.assertEqual(actions.calls[1], ("seek", 90.0))
+        self.assertEqual(actions.calls[2], ("volume", 80))
+        self.assertEqual(actions.calls[3][0], "message")
+
     def test_unknown_command_message(self) -> None:
         actions = FakeActions()
         dispatch(ParsedCommand("dancinha", []), actions)
         self.assertEqual(actions.calls[0][0], "message")
         self.assertIn("/help", actions.calls[0][1])
+
+
+class ControllerSeekVolumeTests(unittest.TestCase):
+    def test_seek_and_volume_reach_backend(self) -> None:
+        from termplayer.config import AppConfig
+        from termplayer.interface.app import PlayerController
+
+        class FakeBackend:
+            running = True
+
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def seek(self, seconds: float) -> None:
+                self.calls.append(("seek", seconds))
+
+            def set_volume(self, percent: int) -> None:
+                self.calls.append(("volume", percent))
+
+        with tempfile.TemporaryDirectory() as directory:
+            controller = PlayerController(AppConfig.load(Path(directory)))
+            fake = FakeBackend()
+            controller.backend = fake  # type: ignore[assignment]
+            controller.track = TrackInfo(
+                title="x", source="local", status="tocando", position=20.0, duration=100.0
+            )
+            controller.seek(15)
+            controller.set_volume(250)
+            self.assertEqual(fake.calls, [("seek", 15), ("volume", 200)])
+            self.assertEqual(controller.track.position, 35.0)
+            self.assertEqual(controller.volume, 200)
 
 
 if __name__ == "__main__":

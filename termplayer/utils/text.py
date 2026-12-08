@@ -124,4 +124,4 @@ def format_time(seconds: Optional[float]) -> str:
     minutes, secs = divmod(remainder, 60)
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
-    return f"{minutes}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"

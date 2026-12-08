@@ -14,7 +14,7 @@ from ..core.audio_capture import CommandCapture, NullCapture, build_capture_comm
 from ..core.identification import CoverResolver, Identifier
 from ..core.lyrics import LyricsClient, LyricsSync
 from ..core.metadata import probe_file
-from ..core.models import TrackInfo
+from ..core.models import TrackInfo, extrapolated_position
 from ..core.mpris import MprisClient
 from ..core.playback import MpvBackend, MpvUnavailableError
 from ..core.waveform import WaveformBuffer
@@ -55,6 +55,9 @@ class PlayerController:
         self.local_paused = False
         self._last_mpris_poll = 0.0
         self._last_local_poll = 0.0
+        self._position_at = 0.0
+        self._last_capture_retry = 0.0
+        self.volume = 100
         self._identified_key = ""
         self._id_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -70,12 +73,20 @@ class PlayerController:
 
     def frame_state(self, width: int, height: int) -> FrameState:
         track = self.track
+        display_track = copy.copy(track)
+        display_track.position = extrapolated_position(
+            track.position,
+            self._position_at,
+            time.monotonic(),
+            track.status,
+            track.duration,
+        )
         left_w = self._left_width(width)
         inner_w = max(8, left_w - 4)
-        main_h = max(4, height - 2)
+        main_h = max(4, height - 5)
         info_count = len(track_info_lines(track, inner_w, self._notes()))
         cover_h = max(3, (main_h - 2) - 1 - info_count - 1)
-        cover_lines = self._cover_lines_cached(inner_w, cover_h)
+        cover_lines = self._cover_lines_cached(max(8, inner_w - 4), cover_h)
         right_w = max(8, width - left_w - 1) if width >= 64 else max(8, width - 4)
         if self.show_lyrics and self.show_waveform:
             lyrics_max = max(3, main_h * 55 // 100 - 2)
@@ -83,7 +94,7 @@ class PlayerController:
             lyrics_max = max(3, main_h - 2)
         lyrics_lines = lyric_window_lines(
             self.lyrics_sync,
-            track.position,
+            display_track.position,
             right_w,
             lyrics_max,
             message=self._lyrics_message(),
@@ -94,7 +105,7 @@ class PlayerController:
         elif self.overlay is not None:
             overlay = self.overlay
         return FrameState(
-            track=track,
+            track=display_track,
             cover_lines=cover_lines,
             lyrics_lines=lyrics_lines,
             waveform_peaks=self.waveform.peaks(max(1, right_w - 4)),
@@ -104,7 +115,29 @@ class PlayerController:
             show_waveform=self.show_waveform,
             overlay_lines=overlay,
             notes=self._notes(),
+            volume=self.volume,
+            source_label=self._source_label(),
+            sample_rate=self._sample_rate(),
         )
+
+    def _source_label(self) -> str:
+        if self.capture is None:
+            return "SOURCE: não iniciada"
+        label = getattr(self.capture, "label", "") or ""
+        if "pw-cat" in label:
+            short = "PipeWire"
+        elif "parec" in label:
+            short = "PulseAudio"
+        elif "ffmpeg" in label:
+            short = "PipeWire/PulseAudio"
+        else:
+            short = label
+        return f"SOURCE: {short}"
+
+    def _sample_rate(self) -> str:
+        if isinstance(self.capture, CommandCapture) and self.capture.running:
+            return "44.1 kHz"
+        return ""
 
     def _notes(self) -> list[str]:
         if self.report is None:
@@ -260,6 +293,25 @@ class PlayerController:
         else:
             self.set_status("nada local para parar :/")
 
+    def seek(self, seconds: float) -> None:
+        if self.track.source == "local" and self.backend.running:
+            self.backend.seek(seconds)
+            if self.track.position is not None:
+                updated = self.track.position + seconds
+                if self.track.duration is not None:
+                    updated = max(0.0, min(updated, self.track.duration))
+                self.track.position = max(0.0, updated)
+            self._position_at = time.monotonic()
+            self.set_status(f"salto de {seconds:+.0f}s :)")
+        else:
+            self.set_status("seek só funciona em arquivos locais :/")
+
+    def set_volume(self, percent: int) -> None:
+        self.volume = max(0, min(200, int(percent)))
+        if self.track.source == "local" and self.backend.running:
+            self.backend.set_volume(self.volume)
+        self.set_status(f"volume {self.volume} :)")
+
     def toggle_lyrics(self) -> None:
         self.show_lyrics = not self.show_lyrics
         self.config.show_lyrics = self.show_lyrics
@@ -317,12 +369,23 @@ class PlayerController:
 
     def poll(self) -> None:
         now = time.monotonic()
+        if (
+            isinstance(self.capture, CommandCapture)
+            and not self.capture.running
+            and self.capture.error
+            and self.track.status == "tocando"
+            and now - self._last_capture_retry > 10
+        ):
+            self._last_capture_retry = now
+            self.capture = None
+            self.ensure_capture()
         if self.track.source == "local" and self.backend.running:
             if now - self._last_local_poll >= LOCAL_POLL_SECONDS - _POLL_EPS:
                 self._last_local_poll = now
                 position, duration = self.backend.position()
                 if position is not None:
                     self.track.position = position
+                    self._position_at = now
                 if duration is not None:
                     self.track.duration = duration
                 self.track.status = "pausado" if self.local_paused else "tocando"
@@ -342,6 +405,7 @@ class PlayerController:
         if not same:
             cover_path = external.cover_path
             self.track = external
+            self._position_at = now
             if cover_path:
                 self.track.cover_path = cover_path
             if self.track.has_identity:
@@ -350,6 +414,8 @@ class PlayerController:
                 self.set_status("faixa sem identificação na fonte :/")
         else:
             self.track.position = external.position
+            if external.position is not None:
+                self._position_at = now
             self.track.status = external.status
             if external.duration is not None:
                 self.track.duration = external.duration
@@ -377,6 +443,19 @@ class PlayerController:
             if key in (27, 10, 13, 32, 113, "q", " "):
                 self.overlay = None
             return
+        if not self.command:
+            if key in (32, " "):
+                if self.local_paused:
+                    self.resume()
+                else:
+                    self.pause()
+                return
+            if key == 260:  # KEY_LEFT
+                self.seek(-10)
+                return
+            if key == 261:  # KEY_RIGHT
+                self.seek(10)
+                return
         if isinstance(key, int):
             if key in (10, 13):
                 self.handle_command_line()

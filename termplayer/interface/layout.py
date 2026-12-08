@@ -1,7 +1,8 @@
 """Renderização pura da tela em linhas de texto (testável sem terminal).
 
-Três regiões: painel esquerdo (capa + informações), lyrics no alto à direita
-e waveform embaixo; barra inferior com status e linha de comandos.
+Padrão visual da referência: fundo preto implícito, bordas finas, header com
+badge de status, capa emoldurada à esquerda, lyrics centradas no alto à
+direita, waveform simétrica embaixo e barra inferior de comandos/volume.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ class FrameState:
     show_waveform: bool = True
     overlay_lines: Optional[list[str]] = None
     notes: list[str] = field(default_factory=list)
+    volume: int = 100
+    source_label: str = ""
+    sample_rate: str = ""
 
 
 def _chars(unicode_: bool) -> tuple[str, str, str, str, str, str]:
@@ -42,21 +46,34 @@ def _panel(
     width: int,
     height: int,
     unicode_: bool,
+    *,
+    footer: str = "",
+    footer_right: str = "",
 ) -> list[str]:
-    """Caixa com título na borda; sempre exatamente width x height."""
+    """Caixa com título na borda (e rodapé opcional); sempre exatamente w x h."""
     tl, tr, bl, br, hz, vt = _chars(unicode_)
     width = max(8, width)
     height = max(3, height)
     inner_w = width - 4
     inner_h = height - 2
-    label = f" {truncate(title.upper(), max(1, width - 6), suffix='')} "
-    top_fill = hz * max(0, width - 2 - display_width(label))
-    lines = [f"{tl}{hz}{label}{top_fill}{tr}"]
+    if title:
+        label = f" {truncate(title.upper(), max(1, width - 6), suffix='')} "
+        top_fill = hz * max(0, width - 2 - display_width(label))
+        top = f"{tl}{hz}{label}{top_fill}{tr}"
+    else:
+        top = f"{tl}{hz * (width - 2)}{tr}"
+    lines = [top]
     body = [truncate(line, inner_w) for line in content[:inner_h]]
     while len(body) < inner_h:
         body.append("")
     lines.extend(f"{vt} {pad(line, inner_w)} {vt}" for line in body)
-    lines.append(f"{bl}{hz * (width - 2)}{br}")
+    if footer:
+        right = f"{footer_right} {hz}{br}" if footer_right else f"{hz}{br}"
+        left = f"{bl}{hz} {truncate(footer, max(1, width - display_width(right) - 4), suffix='')} "
+        fill = hz * max(0, width - display_width(left) - display_width(right))
+        lines.append(left + fill + right)
+    else:
+        lines.append(f"{bl}{hz * (width - 2)}{br}")
     return lines
 
 
@@ -64,14 +81,30 @@ def _fit(lines: list[str], width: int) -> list[str]:
     return [pad(truncate(line, width), width) for line in lines]
 
 
-def _left_content(state: FrameState, inner_w: int, inner_h: int) -> list[str]:
-    info = track_info_lines(state.track, inner_w, state.notes)
-    header = truncate(f"{APP_NAME} :3", inner_w)
-    cover_h = max(3, inner_h - 1 - len(info) - 1)
-    cover = [truncate(line, inner_w) for line in state.cover_lines[:cover_h]]
-    while len(cover) < cover_h:
-        cover.append("")
-    content = [header, *cover, "", *info]
+def _header(state: FrameState, width: int, unicode_: bool) -> str:
+    tl, tr, bl, br, hz, vt = _chars(unicode_)
+    left = f"♪ {APP_NAME}" if unicode_ else APP_NAME
+    if state.track.status == "tocando":
+        badge = "[ PLAYING ▶ ]" if unicode_ else "[PLAYING >]"
+    elif state.track.status == "pausado":
+        badge = "[ PAUSED ❚❚ ]" if unicode_ else "[PAUSED ||]"
+    else:
+        badge = "[ STOPPED ■ ]" if unicode_ else "[STOPPED []]"
+    fill = hz * max(0, width - display_width(left) - display_width(badge) - 2)
+    return truncate(f"{left} {fill} {badge}", width)
+
+
+def _left_content(state: FrameState, inner_w: int, inner_h: int, unicode_: bool) -> list[str]:
+    info = track_info_lines(state.track, inner_w, state.notes, unicode_=unicode_)
+    cover_h = max(3, inner_h - len(info) - 1)
+    vt = "│" if unicode_ else "|"
+    art_w = max(4, inner_w - 4)
+    framed: list[str] = []
+    for line in state.cover_lines[:cover_h]:
+        framed.append(f"{vt} {pad(truncate(line, art_w), art_w)} {vt}")
+    while len(framed) < cover_h:
+        framed.append(f"{vt} {pad('', art_w)} {vt}")
+    content = [*framed, "", *info]
     return content[:inner_h]
 
 
@@ -88,44 +121,75 @@ def _right_panels(state: FrameState, width: int, height: int, unicode_: bool) ->
         lyrics_h = wave_h = 0
     lines: list[str] = []
     if lyrics_h:
-        lines.extend(
-            _panel("Lyrics", state.lyrics_lines, width, lyrics_h, unicode_)
-        )
+        title = "▤ Lyrics" if unicode_ else "Lyrics"
+        lines.extend(_panel(title, state.lyrics_lines, width, lyrics_h, unicode_))
     if wave_h:
-        wave_lines = render_waveform(state.waveform_peaks, inner_w, wave_h - 2)
-        lines.extend(_panel("Waveform", wave_lines, width, wave_h, unicode_))
+        wave_lines = render_waveform(
+            state.waveform_peaks, inner_w, wave_h - 2, unicode_=unicode_
+        )
+        title = "▂▄▆ Audio Waveform" if unicode_ else "Audio Waveform"
+        lines.extend(
+            _panel(
+                title,
+                wave_lines,
+                width,
+                wave_h,
+                unicode_,
+                footer=state.source_label or "SOURCE: —",
+                footer_right=state.sample_rate,
+            )
+        )
     if not lines:
         lines = _panel("—", ["painéis desativados (/lyrics /waveform)"], width, height, unicode_)
     return lines[:height]
 
 
+def _bottom_bar(state: FrameState, width: int, unicode_: bool) -> list[str]:
+    inner_w = width - 4
+    filled_char = "█" if unicode_ else "#"
+    empty_char = "─" if unicode_ else "-"
+    ratio = max(0, min(200, state.volume)) / 200.0
+    filled = int(round(ratio * 12))
+    volume_text = f"VOL {filled_char * filled}{empty_char * (12 - filled)}"
+    hints = "/local | /help | /lyrics | /waveform | /source | /config | /quit"
+    hints_avail = max(4, inner_w - display_width(volume_text) - 1)
+    hints_row = pad(truncate(hints, hints_avail), hints_avail) + " " + volume_text
+    prompt = "❯ " if unicode_ else "> "
+    cursor = "▌" if unicode_ else "|"
+    status = state.status
+    command_avail = max(4, inner_w - display_width(status) - 1) if status else inner_w
+    command_text = truncate(prompt + state.command + cursor, command_avail)
+    command_row = pad(command_text, command_avail) + (" " + truncate(status, max(0, inner_w - command_avail - 1)) if status else "")
+    return _panel("", [hints_row, command_row], width, 4, unicode_)
+
+
 def render_frame(state: FrameState, width: int, height: int, *, unicode_: bool = True) -> list[str]:
     """Monta a tela completa; sempre `height` linhas com largura <= width."""
     width = max(20, width)
-    height = max(6, height)
-    main_h = height - 2
+    height = max(8, height)
+    main_h = max(4, height - 5)
     wide = width >= 64
     if wide:
         left_w = min(38, max(26, width // 3))
         right_w = width - left_w - 1
         left = _panel(
             "Tocando agora",
-            _left_content(state, left_w - 4, main_h - 2),
+            _left_content(state, left_w - 4, main_h - 2, unicode_),
             left_w,
             main_h,
             unicode_,
         )
         right = _right_panels(state, right_w, main_h, unicode_)
-        main_lines = [_join(l_line, r_line) for l_line, r_line in zip(left, right)]
+        main_lines = [f"{l_line} {r_line}" for l_line, r_line in zip(left, right)]
     else:
         left_h = max(4, main_h // 2)
         right_h = main_h - left_h
         if right_h < 4:
             right_h = 4
-            left_h = main_h - right_h
+            left_h = max(3, main_h - right_h)
         main_lines = _panel(
             "Tocando agora",
-            _left_content(state, width - 4, left_h - 2),
+            _left_content(state, width - 4, left_h - 2, unicode_),
             width,
             left_h,
             unicode_,
@@ -137,15 +201,8 @@ def render_frame(state: FrameState, width: int, height: int, *, unicode_: bool =
     if state.overlay_lines:
         main_lines = _overlay(main_lines, state.overlay_lines, width, main_h, unicode_)
 
-    prompt = "❯ " if unicode_ else "> "
-    cursor = "▌" if unicode_ else "|"
-    status_line = truncate(state.status, width)
-    command_line = truncate(prompt + state.command + cursor, width)
-    return _fit([*main_lines, status_line, command_line], width)
-
-
-def _join(left: str, right: str) -> str:
-    return left + " " + right
+    lines = [_header(state, width, unicode_), *main_lines, *_bottom_bar(state, width, unicode_)]
+    return _fit(lines[:height], width)
 
 
 def _overlay(

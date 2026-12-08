@@ -22,7 +22,7 @@ from termplayer.core.lyrics import (
     plain_to_lines,
 )
 from termplayer.core.metadata import find_sidecar_cover, parse_ffprobe, probe_file
-from termplayer.core.models import TrackInfo
+from termplayer.core.models import TrackInfo, extrapolated_position
 from termplayer.core.mpris import MprisClient, parse_metadata_output, parse_playback_status
 from termplayer.core.playback import MpvBackend, MpvUnavailableError, encode_command, parse_ipc_line
 from termplayer.core.waveform import WaveformBuffer
@@ -47,6 +47,16 @@ class WaveformTests(unittest.TestCase):
         self.assertEqual(pcm_level(b"\x00\x00" * 100), 0.0)
         self.assertGreater(pcm_level(b"\x00\x40" * 100), 0.4)  # 16384
         self.assertEqual(pcm_level(b""), 0.0)
+
+
+class ExtrapolationTests(unittest.TestCase):
+    def test_playing_advances_and_caps_at_duration(self) -> None:
+        self.assertEqual(extrapolated_position(100.0, 1000.0, 1002.5, "tocando", 120.0), 102.5)
+        self.assertEqual(extrapolated_position(119.0, 1000.0, 1010.0, "tocando", 120.0), 120.0)
+
+    def test_paused_or_unknown_stays(self) -> None:
+        self.assertEqual(extrapolated_position(100.0, 1000.0, 1010.0, "pausado", 120.0), 100.0)
+        self.assertIsNone(extrapolated_position(None, 1000.0, 1010.0, "tocando", 120.0))
 
 
 class LyricsTests(unittest.TestCase):

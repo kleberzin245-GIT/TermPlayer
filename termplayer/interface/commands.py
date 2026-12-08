@@ -18,6 +18,8 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("/pause", "pausa a reprodução local"),
     ("/resume", "continua a reprodução local"),
     ("/stop", "para a reprodução local"),
+    ("/seek <±segundos>", "salta ±10s (ou 1:30) na reprodução local"),
+    ("/volume <0-200>", "define o volume da reprodução local"),
     ("/lyrics", "mostra ou esconde o painel de letras"),
     ("/waveform", "mostra ou esconde a waveform"),
     ("/source", "mostra a fonte atual e o estado da identificação"),
@@ -36,6 +38,8 @@ class CommandActions(Protocol):
     def pause(self) -> None: ...
     def resume(self) -> None: ...
     def stop(self) -> None: ...
+    def seek(self, seconds: float) -> None: ...
+    def set_volume(self, percent: int) -> None: ...
     def toggle_lyrics(self) -> None: ...
     def toggle_waveform(self) -> None: ...
     def show_source(self) -> None: ...
@@ -44,6 +48,35 @@ class CommandActions(Protocol):
     def show_help(self) -> None: ...
     def quit(self) -> None: ...
     def message(self, text: str) -> None: ...
+
+
+def parse_seek_arg(text: str) -> Optional[float]:
+    """Aceita `10`, `-10`, `+10`, `1:30` e `1:02:03`; None se inválido."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    sign = 1.0
+    if stripped[0] in "+-":
+        sign = -1.0 if stripped[0] == "-" else 1.0
+        stripped = stripped[1:]
+    if not stripped:
+        return None
+    try:
+        if ":" in stripped:
+            parts = stripped.split(":")
+            if len(parts) not in (2, 3):
+                return None
+            values = [int(part) for part in parts]
+            if any(value < 0 for value in values):
+                return None
+            if len(values) == 2:
+                total = values[0] * 60 + values[1]
+            else:
+                total = values[0] * 3600 + values[1] * 60 + values[2]
+            return sign * float(total)
+        return sign * float(stripped)
+    except ValueError:
+        return None
 
 
 def parse_command(text: str) -> Optional[ParsedCommand]:
@@ -76,6 +109,23 @@ def dispatch(parsed: ParsedCommand, actions: CommandActions) -> bool:
         actions.resume()
     elif name == "stop":
         actions.stop()
+    elif name == "seek":
+        seconds = parse_seek_arg(" ".join(parsed.args))
+        if seconds is None:
+            actions.message("uso: /seek +10 | /seek -30 | /seek 1:30 :/")
+        else:
+            actions.seek(seconds)
+    elif name == "volume":
+        raw = parsed.args[0] if parsed.args else ""
+        try:
+            percent = int(raw)
+        except ValueError:
+            actions.message("uso: /volume 0-200 :/")
+        else:
+            if 0 <= percent <= 200:
+                actions.set_volume(percent)
+            else:
+                actions.message("volume entre 0 e 200 :/")
     elif name == "lyrics":
         actions.toggle_lyrics()
     elif name == "waveform":
@@ -98,4 +148,5 @@ def help_lines(width: int = 70) -> list[str]:
     lines.append("")
     lines.append("Os comandos de reprodução controlam só arquivos locais;")
     lines.append("players externos são acompanhados, não controlados. :)")
+    lines.append("Espaço pausa/continua · ←/→ saltam 10s (comando vazio) :3")
     return lines

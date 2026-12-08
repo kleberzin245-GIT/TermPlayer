@@ -43,6 +43,29 @@ class TrackInfo:
         return updated
 
 
+def extrapolated_position(
+    position: Optional[float],
+    received_at: float,
+    now: float,
+    status: str,
+    duration: Optional[float],
+) -> Optional[float]:
+    """Posição estimada entre sondagens, só quando tocando com relógio confiável.
+
+    Base para lyrics suaves: a fonte externa é sondada a cada 0,5s (local a
+    cada 0,25s); entre uma e outra, projeta a partir da última leitura real.
+    Sem posição real ou fora de "tocando", devolve a posição como está.
+    """
+    if position is None:
+        return None
+    if status != "tocando" or received_at <= 0:
+        return position
+    value = position + max(0.0, now - received_at)
+    if duration is not None and duration > 0:
+        value = min(value, duration)
+    return value
+
+
 @dataclass
 class IdentificationReport:
     """Resultado da identificação progressiva, estágio a estágio."""

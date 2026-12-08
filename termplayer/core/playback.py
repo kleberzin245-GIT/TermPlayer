@@ -153,6 +153,13 @@ class MpvBackend:
         self._send(["set_property", "pause", not current], wait=False)
         return not current
 
+    def seek(self, seconds: float) -> None:
+        """Salto relativo (negativo volta, positivo avança)."""
+        self._send(["seek", float(seconds), "relative"], wait=False)
+
+    def set_volume(self, percent: int) -> None:
+        self._send(["set_property", "volume", float(percent)], wait=False)
+
     def stop(self) -> None:
         if self.running:
             self._send(["stop"], wait=False)
