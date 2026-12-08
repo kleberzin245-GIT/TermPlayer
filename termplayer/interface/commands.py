@@ -20,6 +20,9 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("/stop", "para a reprodução local"),
     ("/seek <±segundos>", "salta ±10s (ou 1:30) na reprodução local"),
     ("/volume <0-200>", "define o volume da reprodução local"),
+    ("/next · /prev", "próxima/anterior da fila local"),
+    ("/queue", "mostra a fila de reprodução local"),
+    ("/offset <±segundos>", "ajusta fino a sincronia das lyrics"),
     ("/lyrics", "mostra ou esconde o painel de letras"),
     ("/waveform", "mostra ou esconde a waveform"),
     ("/source", "mostra a fonte atual e o estado da identificação"),
@@ -40,6 +43,10 @@ class CommandActions(Protocol):
     def stop(self) -> None: ...
     def seek(self, seconds: float) -> None: ...
     def set_volume(self, percent: int) -> None: ...
+    def next_track(self) -> None: ...
+    def prev_track(self) -> None: ...
+    def show_queue(self) -> None: ...
+    def set_offset(self, seconds: float) -> None: ...
     def toggle_lyrics(self) -> None: ...
     def toggle_waveform(self) -> None: ...
     def show_source(self) -> None: ...
@@ -126,6 +133,18 @@ def dispatch(parsed: ParsedCommand, actions: CommandActions) -> bool:
                 actions.set_volume(percent)
             else:
                 actions.message("volume entre 0 e 200 :/")
+    elif name in {"next", "proxima", "próxima"}:
+        actions.next_track()
+    elif name in {"prev", "previous", "anterior"}:
+        actions.prev_track()
+    elif name == "queue":
+        actions.show_queue()
+    elif name == "offset":
+        seconds = parse_seek_arg(" ".join(parsed.args))
+        if seconds is None:
+            actions.message("uso: /offset +0.5 | /offset -1 | /offset 0 :/")
+        else:
+            actions.set_offset(seconds)
     elif name == "lyrics":
         actions.toggle_lyrics()
     elif name == "waveform":

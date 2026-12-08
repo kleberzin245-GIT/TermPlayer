@@ -83,6 +83,7 @@ class LyricsSync:
 
     def __init__(self, data: Optional[LyricsData]) -> None:
         self.data = data
+        self.offset: float = 0.0  # ajuste manual fino, em segundos (/offset)
 
     @property
     def available(self) -> bool:
@@ -96,9 +97,10 @@ class LyricsSync:
         """Índice da linha atual; -1 antes da primeira / sem posição confiável."""
         if not self.synced or position is None or self.data is None:
             return -1
+        effective = position + self.offset
         index = -1
         for position_index, line in enumerate(self.data.lines):
-            if line.start <= position:
+            if line.start <= effective:
                 index = position_index
             else:
                 break

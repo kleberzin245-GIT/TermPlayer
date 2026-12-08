@@ -26,6 +26,17 @@ from termplayer.core.models import TrackInfo, extrapolated_position
 from termplayer.core.mpris import MprisClient, parse_metadata_output, parse_playback_status
 from termplayer.core.playback import MpvBackend, MpvUnavailableError, encode_command, parse_ipc_line
 from termplayer.core.waveform import WaveformBuffer
+from termplayer.config import AppConfig
+
+
+class ConfigVolumeTests(unittest.TestCase):
+    def test_volume_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = AppConfig.load(Path(directory))
+            config.volume = 55
+            self.assertTrue(config.save())
+            reloaded = AppConfig.load(Path(directory))
+            self.assertEqual(reloaded.volume, 55)
 
 
 class WaveformTests(unittest.TestCase):
@@ -77,6 +88,14 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(sync.current_index(None), -1)
         texts = [text for _, text in sync.window(25.0, before=1, after=1)]
         self.assertEqual(texts, ["b", "c", "d"])
+
+    def test_offset_shifts_current_line(self) -> None:
+        data = LyricsData(
+            lines=parse_lrc("[00:00.00]a\n[00:10.00]b\n[00:20.00]c"), synced=True
+        )
+        sync = LyricsSync(data)
+        sync.offset = 5.0
+        self.assertEqual(sync.current_index(6.0), 1)  # 6 + 5 = 11 -> linha b
 
     def test_plain_is_not_synced(self) -> None:
         data = LyricsData(lines=plain_to_lines("linha um\nlinha dois"), synced=False)

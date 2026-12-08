@@ -132,6 +132,10 @@ class FakeActions:
     def stop(self) -> None: self.calls.append(("stop",))
     def seek(self, seconds: float) -> None: self.calls.append(("seek", seconds))
     def set_volume(self, percent: int) -> None: self.calls.append(("volume", percent))
+    def next_track(self) -> None: self.calls.append(("next",))
+    def prev_track(self) -> None: self.calls.append(("prev",))
+    def show_queue(self) -> None: self.calls.append(("queue",))
+    def set_offset(self, seconds: float) -> None: self.calls.append(("offset", seconds))
     def toggle_lyrics(self) -> None: self.calls.append(("lyrics",))
     def toggle_waveform(self) -> None: self.calls.append(("waveform",))
     def show_source(self) -> None: self.calls.append(("source",))
@@ -177,6 +181,17 @@ class CommandsTests(unittest.TestCase):
         self.assertEqual(actions.calls[2], ("volume", 80))
         self.assertEqual(actions.calls[3][0], "message")
 
+    def test_dispatch_next_prev_queue_offset(self) -> None:
+        actions = FakeActions()
+        dispatch(ParsedCommand("next", []), actions)
+        dispatch(ParsedCommand("prev", []), actions)
+        dispatch(ParsedCommand("queue", []), actions)
+        dispatch(ParsedCommand("offset", ["+0.5"]), actions)
+        self.assertEqual(
+            actions.calls,
+            [("next",), ("prev",), ("queue",), ("offset", 0.5)],
+        )
+
     def test_unknown_command_message(self) -> None:
         actions = FakeActions()
         dispatch(ParsedCommand("dancinha", []), actions)
@@ -213,6 +228,80 @@ class ControllerSeekVolumeTests(unittest.TestCase):
             self.assertEqual(fake.calls, [("seek", 15), ("volume", 200)])
             self.assertEqual(controller.track.position, 35.0)
             self.assertEqual(controller.volume, 200)
+
+
+class ControllerQueueTests(unittest.TestCase):
+    def _controller(self, directory: str):
+        from termplayer.config import AppConfig
+        from termplayer.interface.app import PlayerController
+
+        class FakeBackend:
+            running = True
+
+            def __init__(self) -> None:
+                self.loaded: list[str] = []
+
+            def load(self, path: str) -> None:
+                self.loaded.append(path)
+
+            def set_volume(self, percent: int) -> None:
+                pass
+
+            def position(self):
+                return (None, None)
+
+            def stop(self) -> None:
+                pass
+
+        class FakeIdentifier:
+            def identify(self, track):  # noqa: ANN001,ANN202
+                from termplayer.core.models import IdentificationReport
+
+                return IdentificationReport(track=track), None
+
+        controller = PlayerController(AppConfig.load(Path(directory)))
+        fake = FakeBackend()
+        controller.backend = fake  # type: ignore[assignment]
+        controller.identifier = FakeIdentifier()  # type: ignore[assignment]
+        controller.ensure_capture = lambda: None  # type: ignore[method-assign]
+        return controller, fake
+
+    def test_directory_queue_next_prev(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("a.mp3", "b.mp3", "c.flac"):
+                (root / name).write_bytes(b"x")
+            controller, fake = self._controller(directory)
+            controller.play_local(root)
+            self.assertEqual([Path(p).name for p in fake.loaded], ["a.mp3"])
+            controller.next_track()
+            controller.next_track()
+            controller.next_track()  # fim da fila: não avança
+            self.assertEqual(
+                [Path(p).name for p in fake.loaded], ["a.mp3", "b.mp3", "c.flac"]
+            )
+            controller.prev_track()
+            self.assertEqual(Path(fake.loaded[-1]).name, "b.mp3")
+            controller.show_queue()
+            self.assertIsNotNone(controller.overlay)
+            assert controller.overlay is not None
+            self.assertTrue(any("b.mp3" in line for line in controller.overlay))
+
+    def test_auto_advance_at_eof(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("a.mp3", "b.mp3"):
+                (root / name).write_bytes(b"x")
+            controller, fake = self._controller(directory)
+            controller.play_local(root / "a.mp3")
+            controller._saw_position = True
+            controller._last_local_poll = 0.0
+            controller.poll()
+            controller._last_local_poll = 0.0
+            controller.poll()
+            self.assertEqual(
+                [Path(p).name for p in fake.loaded], ["a.mp3", "b.mp3"]
+            )
 
 
 if __name__ == "__main__":

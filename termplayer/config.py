@@ -27,6 +27,7 @@ class AppConfig:
     cache_dir: Path = field(default_factory=lambda: default_data_dir() / CACHE_DIR_NAME)
     show_lyrics: bool = True
     show_waveform: bool = True
+    volume: int = 100
 
     @classmethod
     def load(cls, data_dir: Optional[Path] = None) -> "AppConfig":
@@ -46,6 +47,10 @@ class AppConfig:
                 config.music_dirs = cleaned
         config.show_lyrics = _as_bool(raw.get("show_lyrics"), True)
         config.show_waveform = _as_bool(raw.get("show_waveform"), True)
+        try:
+            config.volume = max(0, min(200, int(raw.get("volume", 100))))  # type: ignore[arg-type]
+        except (TypeError, ValueError, OverflowError):
+            config.volume = 100
         return config
 
     @property
@@ -58,6 +63,7 @@ class AppConfig:
             "music_dirs": self.music_dirs,
             "show_lyrics": self.show_lyrics,
             "show_waveform": self.show_waveform,
+            "volume": self.volume,
         }
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)

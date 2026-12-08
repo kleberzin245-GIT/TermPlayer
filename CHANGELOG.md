@@ -14,6 +14,8 @@ e o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
   (Espaço pausa/continua, ←/→ saltam 10s).
 - Posição extrapolada entre sondagens para lyrics mais suaves e restart
   automático da captura se o processo cair.
+- Fila local por pasta com `/next`, `/prev`, `/queue` e avanço automático
+  ao fim da faixa; `/offset` de lyrics; volume persistido na configuração.
 
 ## [0.1.0] — 2026-12-08
 

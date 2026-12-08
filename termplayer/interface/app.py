@@ -57,7 +57,11 @@ class PlayerController:
         self._last_local_poll = 0.0
         self._position_at = 0.0
         self._last_capture_retry = 0.0
-        self.volume = 100
+        self.volume = config.volume
+        self.queue: list[Path] = []
+        self.queue_index = -1
+        self._saw_position = False
+        self._eof_polls = 0
         self._identified_key = ""
         self._id_thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -241,14 +245,47 @@ class PlayerController:
         self.browser = FileBrowser(start)
         self.set_status("selecione um arquivo de áudio :)")
 
+    @staticmethod
+    def _audio_files(directory: Path) -> list[Path]:
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            return []
+        return [
+            entry
+            for entry in entries
+            if entry.is_file() and entry.suffix.casefold() in AUDIO_EXTENSIONS
+        ]
+
     def play_local(self, path: Path) -> None:
         path = path.expanduser()
+        if path.is_dir():
+            files = self._audio_files(path)
+            if not files:
+                self.set_status(f"nenhum áudio em {path} :/")
+                return
+            self.queue = files
+            self._start_queue_file(0)
+            return
         if not path.is_file():
             self.set_status(f"arquivo não encontrado: {path} :/")
             return
         if path.suffix.casefold() not in AUDIO_EXTENSIONS:
             self.set_status("esse arquivo não parece áudio :/")
             return
+        self.queue = self._audio_files(path.parent) or [path]
+        try:
+            self.queue_index = self.queue.index(path)
+        except ValueError:
+            self.queue_index = -1
+        self._start_queue_file(self.queue_index if self.queue_index >= 0 else 0)
+
+    def _start_queue_file(self, index: int) -> None:
+        if not self.queue or not 0 <= index < len(self.queue):
+            self.set_status("fila vazia :/")
+            return
+        path = self.queue[index]
+        self.queue_index = index
         try:
             self.backend.load(str(path))
         except MpvUnavailableError as exc:
@@ -257,7 +294,14 @@ class PlayerController:
         except Exception as exc:  # mpv quebrou no meio: avisa sem traceback
             self.set_status(f"não consegui reproduzir: {exc} :/")
             return
+        try:
+            self.backend.set_volume(self.volume)
+        except Exception:
+            pass
         self.local_paused = False
+        self._saw_position = False
+        self._eof_polls = 0
+        self._position_at = 0.0
         self.track = probe_file(path)
         self.track.status = "tocando"
         self._identified_key = ""
@@ -265,6 +309,40 @@ class PlayerController:
         self.ensure_capture()
         self.identify_async(self.track)
         self.set_status(f"tocando {path.name} :)")
+
+    def next_track(self) -> None:
+        if not self.queue:
+            self.set_status("fila vazia — use /local :/")
+        elif self.queue_index + 1 >= len(self.queue):
+            self.set_status("fim da fila :/")
+        else:
+            self._start_queue_file(self.queue_index + 1)
+
+    def prev_track(self) -> None:
+        if not self.queue:
+            self.set_status("fila vazia — use /local :/")
+        elif self.queue_index <= 0:
+            self.set_status("início da fila :/")
+        else:
+            self._start_queue_file(self.queue_index - 1)
+
+    def show_queue(self) -> None:
+        if not self.queue:
+            self.set_status("fila vazia — use /local :/")
+            return
+        lines = [f"Fila local ({len(self.queue)} faixa(s))", ""]
+        for position, item in enumerate(self.queue):
+            marker = "▸" if position == self.queue_index else " "
+            lines.append(f"{marker} {item.name}")
+        lines.extend(["", "(Enter ou Esc fecha) :)"])
+        self.overlay = lines
+
+    def set_offset(self, seconds: float) -> None:
+        if self.lyrics_sync.data is None:
+            self.set_status("letra ainda não carregada :/")
+            return
+        self.lyrics_sync.offset = float(seconds)
+        self.set_status(f"offset das letras: {seconds:+.1f}s :)")
 
     def pause(self) -> None:
         if self.track.source == "local" and self.backend.running:
@@ -308,6 +386,8 @@ class PlayerController:
 
     def set_volume(self, percent: int) -> None:
         self.volume = max(0, min(200, int(percent)))
+        self.config.volume = self.volume
+        self.config.save()
         if self.track.source == "local" and self.backend.running:
             self.backend.set_volume(self.volume)
         self.set_status(f"volume {self.volume} :)")
@@ -386,9 +466,16 @@ class PlayerController:
                 if position is not None:
                     self.track.position = position
                     self._position_at = now
+                    self._saw_position = True
+                    self._eof_polls = 0
                 if duration is not None:
                     self.track.duration = duration
                 self.track.status = "pausado" if self.local_paused else "tocando"
+                if position is None and self._saw_position and not self.local_paused:
+                    # mpv ficou idle após o fim da faixa: avança a fila.
+                    self._eof_polls += 1
+                    if self._eof_polls >= 2 and self.queue_index + 1 < len(self.queue):
+                        self._start_queue_file(self.queue_index + 1)
             return
         if now - self._last_mpris_poll < MPRIS_POLL_SECONDS - _POLL_EPS:
             return

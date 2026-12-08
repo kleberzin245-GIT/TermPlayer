@@ -11,7 +11,7 @@ em tempo real, sem sair do terminal.
 [![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Versão](https://img.shields.io/badge/Vers%C3%A3o-0.1.0-0891B2?style=for-the-badge)](CHANGELOG.md)
 [![Licença](https://img.shields.io/badge/Licen%C3%A7a-MIT-16A34A?style=for-the-badge)](LICENSE)
-[![Testes](https://img.shields.io/badge/Testes-46%20passando-22C55E?style=for-the-badge)](#desenvolvimento-e-testes)
+[![Testes](https://img.shields.io/badge/Testes-51%20passando-22C55E?style=for-the-badge)](#desenvolvimento-e-testes)
 [![Dependências](https://img.shields.io/badge/Depend%C3%AAncias-0-334155?style=for-the-badge)](pyproject.toml)
 
 [**Instalação**](#instalação) · [**Uso rápido**](#uso-rápido) · [**Comandos**](#comandos) · [**Como funciona**](#como-funciona) · [**FAQ**](#perguntas-frequentes)
@@ -205,6 +205,9 @@ local**. Players externos são acompanhados, nunca controlados.
 | `/resume` (também `/play`) | Continua a reprodução local |
 | `/stop` | Para a reprodução local |
 | `/seek <±segundos>` | Salta na reprodução local (`+10`, `-30`, `1:30`) |
+| `/next` · `/prev` | Próxima/anterior da fila local (pasta do arquivo) |
+| `/queue` | Mostra a fila de reprodução |
+| `/offset <±segundos>` | Ajusta fino a sincronia das letras |
 | `/volume <0-200>` | Volume da reprodução local |
 | `/lyrics` | Mostra/esconde o painel de letras |
 | `/waveform` | Mostra/esconde a waveform |
@@ -391,7 +394,7 @@ TERM=dumb python3 -m unittest discover -s tests -v
 python3 -m compileall -q .
 ```
 
-A suíte atual tem **46 testes**. Nenhum usa rede real nem servidor de
+A suíte atual tem **51 testes**. Nenhum usa rede real nem servidor de
 áudio: HTTP, D-Bus e processos são substituídos por fakes injetáveis nos
 testes unitários. As verificações com mpv, captura do sistema, MPRIS e
 LRCLIB reais foram feitas manualmente no Linux de desenvolvimento e são
